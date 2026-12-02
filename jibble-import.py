@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""Migrate Clockify clients, projects, tasks, members (with hourly rates) and time entries to Jibble.
+"""Import a Clockify export (export.json, made by clockify-export.py) into Jibble: clients,
+projects, tasks, members (with hourly rates) and time entries.
 
 Tasks become Jibble activities named "Project: Task". Billable flags, tags and
 workspace/project/task/per-entry rates are not migrated: Jibble has no field for them.
 
-  migrate.py export            read Clockify into export.json (read-only)
-  migrate.py plan [--skip-overlaps]
+  jibble-import.py plan [--skip-overlaps]
                                compare with Jibble, write plan.json (read-only); overlapping entries are moved,
                                at full length, to the next free slot; --skip-overlaps skips them instead
-  migrate.py apply [--limit N] [--only-person EMAIL]
+  jibble-import.py apply [--limit N] [--only-person EMAIL]
                                create what plan.json lists; resumable via state.json
 
 Credentials come from .env next to this file (or the environment):
-  CLOCKIFY_API_KEY, CLOCKIFY_WORKSPACE_ID (optional if only one), CLOCKIFY_BASE_URL (optional)
   JIBBLE_CLIENT_ID, JIBBLE_CLIENT_SECRET
 """
-import collections, csv, hashlib, json, os, shutil, ssl, sys, time, uuid, urllib.request, urllib.error, urllib.parse
+import collections, csv, json, os, ssl, sys, time, uuid, urllib.request, urllib.error, urllib.parse
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXPORT, PLAN, STATE, SKIPPED, ERRORS, OVERLAPS, CACHE = (os.path.join(HERE, f) for f in
-                                                       ("export.json", "plan.json", "state.json", "skipped.csv",
-                                                        "errors.csv", "overlaps.csv", ".cache"))
+EXPORT, PLAN, STATE, SKIPPED, ERRORS, OVERLAPS = (os.path.join(HERE, f) for f in
+                                                  ("export.json", "plan.json", "state.json", "skipped.csv",
+                                                   "errors.csv", "overlaps.csv"))
 MIN_DATE = "2020-01-01"  # Jibble rejects older time entries (time_entry_before_minimum_date)
 TOO_OLD = f"before {MIN_DATE} (Jibble minimum)"
 NS = uuid.UUID("6f1c2b1e-8a43-4f0e-9a3b-2c6e5d1a7b90")  # deterministic Jibble ids from Clockify ids
@@ -110,83 +109,6 @@ def http(method, url, headers=None, body=None, form=False):
             print(f"  network error on {method} {url.split('?')[0]}: {e}, retrying in {wait}s", file=sys.stderr)
             time.sleep(wait)
     return 599, {}, "gave up after retries"
-
-
-# ---------------------------------------------------------------- Clockify
-
-class Clockify:
-    def __init__(self):
-        self.base = (os.environ.get("CLOCKIFY_BASE_URL") or "https://api.clockify.me/api/v1").rstrip("/")
-        self.h = {"X-Api-Key": need("CLOCKIFY_API_KEY")}
-
-    def get(self, path, **q):
-        return self.get_h(path, **q)[0]
-
-    # Responses are cached on disk so a restarted export does not spend the hourly quota again;
-    # a completed export clears the cache, so the next one fetches fresh data.
-    def get_h(self, path, **q):
-        url = f"{self.base}{path}?{urllib.parse.urlencode(q)}"
-        cache = os.path.join(CACHE, hashlib.sha1(url.encode()).hexdigest() + ".json")
-        if os.path.exists(cache):
-            c = json.load(open(cache))
-            return c["body"], c["lastPage"]
-        st, h, body = http("GET", url, self.h)
-        if st != 200:
-            sys.exit(f"Clockify GET {path} -> {st}: {body}")
-        last = {k.lower(): v for k, v in h.items()}.get("last-page")
-        os.makedirs(CACHE, exist_ok=True)
-        write_json(cache, {"url": url, "body": body, "lastPage": last})
-        return body, last
-
-    def pages(self, path, size=200, **q):
-        page = 1
-        while True:
-            batch, last = self.get_h(path, page=page, **{"page-size": size}, **q)
-            yield from batch
-            if not batch or str(last).lower() == "true":
-                return
-            page += 1
-
-
-def cmd_export():
-    c = Clockify()
-    wss = c.get("/workspaces")
-    ws_id = os.environ.get("CLOCKIFY_WORKSPACE_ID")
-    if not ws_id:
-        if len(wss) != 1:
-            sys.exit("several workspaces, set CLOCKIFY_WORKSPACE_ID to one of:\n" +
-                     "\n".join(f"  {w['id']}  {w['name']}" for w in wss))
-        ws_id = wss[0]["id"]
-    ws = next((w for w in wss if w["id"] == ws_id), None)
-    if not ws:
-        sys.exit(f"workspace {ws_id} not found, CLOCKIFY_WORKSPACE_ID must be one of:\n" +
-                 "\n".join(f"  {w['id']}  {w['name']}" for w in wss))
-    print(f"workspace {ws['name']} ({ws_id})")
-    w = f"/workspaces/{ws_id}"
-    users = {}
-    for status in ("ACTIVE", "INACTIVE", "PENDING", "DECLINED"):
-        for u in c.pages(f"{w}/users", status=status, memberships="WORKSPACE"):
-            users[u["id"]] = u
-    clients = list(c.pages(f"{w}/clients"))
-    projects = list(c.pages(f"{w}/projects", hydrated="true"))
-    tasks = []
-    for p in projects:
-        if "tasks" in p:
-            tasks += [dict(t, projectId=t.get("projectId") or p["id"]) for t in p.pop("tasks") or []]
-        else:
-            tasks += list(c.pages(f"{w}/projects/{p['id']}/tasks"))
-    entries = []
-    for u in users.values():
-        got = list(c.pages(f"{w}/user/{u['id']}/time-entries", size=1000, start="1970-01-01T00:00:00Z"))
-        print(f"  {u.get('email')}: {len(got)} entries")
-        entries += got
-    out = {"exportedAt": datetime.now(timezone.utc).isoformat(), "workspace": ws,
-           "users": list(users.values()), "clients": clients, "projects": projects, "tasks": tasks,
-           "timeEntries": entries}
-    write_json(EXPORT, out, indent=1)
-    shutil.rmtree(CACHE, ignore_errors=True)
-    print(f"{len(users)} users, {len(clients)} clients, {len(projects)} projects, {len(tasks)} tasks, "
-          f"{len(entries)} entries -> {EXPORT}")
 
 
 # ---------------------------------------------------------------- Jibble
@@ -634,18 +556,16 @@ def cmd_apply(limit=None, only_email=None):
 if __name__ == "__main__":
     load_env()
     a = sys.argv[1:]
-    if not a or a[0] not in ("export", "plan", "apply"):
+    if not a or a[0] not in ("plan", "apply"):
         sys.exit(__doc__)
-    flags = {"export": set(), "plan": {"--skip-overlaps"}, "apply": {"--limit", "--only-person"}}[a[0]]
+    flags = {"plan": {"--skip-overlaps"}, "apply": {"--limit", "--only-person"}}[a[0]]
     takes_value = {"--limit", "--only-person"}
     rest = a[1:]
     while rest:
         if rest[0] not in flags or (rest[0] in takes_value and len(rest) < 2):
             sys.exit(f"unknown or incomplete option {rest[0]!r} for {a[0]}\n\n{__doc__}")
         rest = rest[2:] if rest[0] in takes_value else rest[1:]
-    if a[0] == "export":
-        cmd_export()
-    elif a[0] == "plan":
+    if a[0] == "plan":
         cmd_plan(move_overlaps="--skip-overlaps" not in a)
     else:
         lim = a[a.index("--limit") + 1] if "--limit" in a else None

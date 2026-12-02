@@ -1,15 +1,21 @@
-# clockify2jibble
+# clockify-export
 
-Migrates a Clockify workspace to Jibble through both APIs: clients, projects,
-tasks, members with their hourly rates, and time entries. It runs in three
-steps: export, plan, apply. Every step can be rerun, and `apply` picks up where
-it stopped.
+Exports a Clockify workspace and imports it into Jibble or solidtime: clients,
+projects, tasks, members with their hourly rates, and time entries.
 
-Single file, Python 3.7+ standard library only. No dependencies to install.
+| Script | Does |
+|---|---|
+| `clockify-export.py` | reads Clockify through its API into `export.json` (read-only) |
+| `jibble-import.py` | imports `export.json` into Jibble through its API, in two steps: `plan`, `apply` |
+| `clockify2solidtime.py` | converts `export.json` to CSVs for solidtime's importer; see [Import into solidtime](#import-into-solidtime) |
+
+Every step can be rerun, and `apply` picks up where it stopped. Each script is a
+single file, Python 3.7+ standard library only. No dependencies to install.
 
 ## Setup
 
-1. Copy `dot.env` to `.env` and fill in the keys:
+1. Copy `dot.env` to `.env` and fill in the keys. `clockify-export.py` needs the
+   Clockify ones, `jibble-import.py` the Jibble ones:
    - `CLOCKIFY_API_KEY`: Clockify → Profile settings → API. Use a workspace
      admin's or owner's key, so the script can read everyone's entries.
    - `JIBBLE_CLIENT_ID` and `JIBBLE_CLIENT_SECRET`: Jibble → Organization
@@ -17,7 +23,7 @@ Single file, Python 3.7+ standard library only. No dependencies to install.
      who owns the credentials is the **admin** described in
      [Project visibility](#project-visibility).
    - `CLOCKIFY_WORKSPACE_ID`: only needed if the key sees several workspaces.
-     `export` lists them.
+     `clockify-export.py` lists them.
    - `CLOCKIFY_BASE_URL`: only for regional Clockify workspaces, e.g.
      `https://euc1.clockify.me/api/v1`.
 2. Use the same billing currency in Jibble as in Clockify. If they differ,
@@ -26,9 +32,9 @@ Single file, Python 3.7+ standard library only. No dependencies to install.
 ## Usage
 
 ```bash
-python3 migrate.py export   # read Clockify into export.json (read-only)
-python3 migrate.py plan     # compare with Jibble, write plan.json and the CSV reports (read-only)
-python3 migrate.py apply    # create everything plan.json lists in Jibble
+python3 clockify-export.py         # read Clockify into export.json (read-only)
+python3 jibble-import.py plan      # compare with Jibble, write plan.json and the CSV reports (read-only)
+python3 jibble-import.py apply     # create everything plan.json lists in Jibble
 ```
 
 Run `plan` and read its summary before `apply`. The summary shows what will be
@@ -76,7 +82,7 @@ be tracking time in Jibble from then on.
 
 With `plan --skip-overlaps`, overlapping entries are left out instead. To
 import one later, change **that** entry in Clockify so it no longer overlaps,
-then run `export`, `plan` and `apply` again.
+then run `clockify-export.py`, `plan` and `apply` again.
 
 Either way, `overlaps.csv` lists every overlapping entry with its status
 (`moved` or `skipped`), why it was skipped, its original times and, if moved,
@@ -137,8 +143,8 @@ run, so it is safe to interrupt and run again:
 - The summary line separates current errors from old ones for items no longer
   in the plan.
 
-To bring over entries tracked in Clockify since the last run, run `export`,
-`plan` and `apply` again. Only what is new is created.
+To bring over entries tracked in Clockify since the last run, run
+`clockify-export.py`, `plan` and `apply` again. Only what is new is created.
 
 Don't run `apply` on two machines at once: each keeps its own `state.json` and
 can't see what the other has done.
@@ -147,8 +153,8 @@ can't see what the other has done.
 
 - **Clockify:** the free plan allows 30 API requests an hour, so `export` can
   take hours. The trial and paid plans allow 20 a second or more. Responses are cached
-  in `.cache/`, so an interrupted export resumes without repeating requests. A
-  completed export clears the cache.
+  in `.cache/`, so an interrupted `clockify-export.py` resumes without repeating
+  requests. A completed export clears the cache.
 - **Jibble:** 20 requests per endpoint per API user in a ~30-second window, and
   180 in total. Every time entry is two requests to the same endpoint, so
   `apply` imports about 20 entries a minute. Running several copies doesn't
@@ -157,15 +163,46 @@ can't see what the other has done.
 The script waits as long as each API asks (`Retry-After`), fetches a new Jibble
 token when the old one expires (after 1 hour), and retries network errors.
 
+## Import into solidtime
+
+solidtime's own importer reads Clockify's CSV reports, not `export.json`.
+`clockify2solidtime.py` writes those CSVs from the export, plus what the importer
+leaves out:
+
+```bash
+python3 clockify2solidtime.py export.json --timezone Asia/Novosibirsk --out-dir ~/clockify-csv
+```
+
+`--timezone` must be the timezone in the profile of the solidtime user who runs
+the import: solidtime reads the CSV times in it.
+
+| Output | Use |
+|---|---|
+| `projects.csv` | solidtime → Organization settings → Import → **Clockify Projects** (first) |
+| `time-entries.csv` | then **Clockify Time Entries**; people without an account become placeholder members |
+| `rates.csv` | each billable entry's hourly rate; apply with `solidtime-apply-rates.php` |
+| `project-members.csv` | Clockify's project memberships; apply with `solidtime-sync-project-members.php` |
+| `member-rates.csv` | each person's latest rate, for reference |
+
+The two PHP scripts run inside the solidtime app container after the import; the
+command is in each script's header, and `DRY_RUN=1` only reports. They match
+entries by person, start and end, and projects by name and client, and are safe
+to rerun. Back up the database first.
+
+Not imported: tags (the export has only their ids), clients without projects,
+project colours and the done status of tasks.
+
 ## Files
 
 | File | Contents | In git |
 |---|---|---|
-| `migrate.py` | the script | yes |
+| `clockify-export.py`, `jibble-import.py` | export from Clockify, import into Jibble | yes |
+| `clockify2solidtime.py`, `solidtime-*.php` | conversion for solidtime and the scripts run after its import | yes |
 | `dot.env` | template for `.env` | yes |
 | `jibble-docs/` | Jibble's API collection and OData metadata, for reference | yes |
 | `.env` | your keys | no |
 | `export.json`, `.cache/` | Clockify data | no |
+| `*.csv` from `clockify2solidtime.py` | the solidtime CSVs; write them outside the repo with `--out-dir` | no |
 | `plan.json` | the mapping | no |
 | `skipped.csv`, `errors.csv` | the entries left out: too old, or with data problems | no |
 | `overlaps.csv` | overlapping entries, moved or skipped, with old and new times | no |
