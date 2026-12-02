@@ -4,7 +4,7 @@ projects, tasks and all time entries.
 
   clockify-export.py
 
-The result feeds jibble-import.py and clockify2solidtime.py.
+The result feeds jibble-import.py and solidtime-import.py.
 Credentials come from .env next to this file (or the environment):
   CLOCKIFY_API_KEY, CLOCKIFY_WORKSPACE_ID (optional if only one), CLOCKIFY_BASE_URL (optional)
 """

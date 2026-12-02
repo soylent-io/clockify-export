@@ -7,7 +7,7 @@ projects, tasks, members with their hourly rates, and time entries.
 |---|---|
 | `clockify-export.py` | reads Clockify through its API into `export.json` (read-only) |
 | `jibble-import.py` | imports `export.json` into Jibble through its API, in two steps: `plan`, `apply` |
-| `clockify2solidtime.py` | converts `export.json` to CSVs for solidtime's importer; see [Import into solidtime](#import-into-solidtime) |
+| `solidtime-import.py` | converts `export.json` to CSVs for solidtime; the `solidtime-*` scripts import them, see [Import into solidtime](#import-into-solidtime) |
 
 Every step can be rerun, and `apply` picks up where it stopped. Each script is a
 single file, Python 3.7+ standard library only. No dependencies to install.
@@ -165,44 +165,86 @@ token when the old one expires (after 1 hour), and retries network errors.
 
 ## Import into solidtime
 
-solidtime's own importer reads Clockify's CSV reports, not `export.json`.
-`clockify2solidtime.py` writes those CSVs from the export, plus what the importer
-leaves out:
+solidtime's own importer reads Clockify's CSV reports, not `export.json`, and drops
+hourly rates and project memberships. `solidtime-import.py` writes the CSVs plus what
+the importer leaves out; the PHP scripts import them, run one at a time inside the
+solidtime app container by `solidtime-run.sh`.
 
-```bash
-python3 clockify2solidtime.py export.json --timezone Asia/Novosibirsk --out-dir ~/clockify-csv
-```
+| CSV | Content | Step |
+|---|---|---|
+| `projects.csv`, `time-entries.csv` | clients, projects, tasks, entries | `solidtime-import-csv.php` |
+| `rates.csv` | hourly rate of each billable entry | `solidtime-apply-rates.php` |
+| `project-rates.csv` | each project's latest rate, the default for new entries | `solidtime-apply-project-rates.php` |
+| `project-members.csv` | project memberships | `solidtime-sync-project-members.php` |
+| `member-rates.csv` | each person's latest rate | none: for reference, member rates stay empty |
 
-`--timezone` must be the timezone in the profile of the solidtime user who runs
-the import: solidtime reads the CSV times in it.
+### Steps
 
-| Output | Use |
-|---|---|
-| `projects.csv` | solidtime → Organization settings → Import → **Clockify Projects** (first) |
-| `time-entries.csv` | then **Clockify Time Entries**; people without an account become placeholder members |
-| `rates.csv` | each billable entry's hourly rate; apply with `solidtime-apply-rates.php` |
-| `project-members.csv` | Clockify's project memberships; apply with `solidtime-sync-project-members.php` |
-| `member-rates.csv` | each person's latest rate, for reference |
+1. Convert, on your machine. `--timezone` is the timezone the times are written in;
+   the import step must use the same one:
 
-The two PHP scripts run inside the solidtime app container after the import; the
-command is in each script's header, and `DRY_RUN=1` only reports. They match
-entries by person, start and end, and projects by name and client, and are safe
-to rerun. Back up the database first.
+   ```bash
+   python3 solidtime-import.py export.json --timezone Asia/Novosibirsk --out-dir ~/clockify-csv
+   scp -r ~/clockify-csv solidtime-run.sh solidtime-*.php solidtime@solidtime.soylent.io:clockify-import/
+   ```
+
+2. On the server, back up first (see the solidtime deploy README), then run each step
+   with `DRY_RUN=1`, check its report, and run it again without:
+
+   ```bash
+   cd ~/clockify-import
+   docker compose -f ~/solidtime/docker-compose.yml exec -T backup /backup.sh once
+   export ORG=soylent.io
+   DRY_RUN=1 TIMEZONE=Asia/Novosibirsk ./solidtime-run.sh solidtime-import-csv.php clockify-csv
+   TIMEZONE=Asia/Novosibirsk ./solidtime-run.sh solidtime-import-csv.php clockify-csv
+   ./solidtime-run.sh solidtime-apply-rates.php clockify-csv
+   ./solidtime-run.sh solidtime-apply-project-rates.php clockify-csv
+   ./solidtime-run.sh solidtime-sync-project-members.php clockify-csv
+   ```
+
+- `ORG` is the organization's name; it must exist and be unique.
+- People without a solidtime account become placeholder members. When they join with
+  the same email, solidtime merges the placeholder into their account with their
+  entries and project memberships.
+- The import step refuses to run when the organization already has imported entries,
+  because a second import duplicates them (`FORCE=1` overrides). The other steps match
+  by email, start and end (entries) or by name and client (projects) and can be rerun.
+- A failing step prints the exception but `solidtime-run.sh` still exits 0: read the output.
+- Instead of the import step, the CSVs can be imported in solidtime under Organization
+  settings → Import (**Clockify Projects**, then **Clockify Time Entries**). The times are
+  then read in the importing user's profile timezone.
 
 Not imported: tags (the export has only their ids), clients without projects,
 project colours and the done status of tasks.
+
+### soylent.io import (2026-12-02)
+
+Imported into https://solidtime.soylent.io, organization `soylent.io`, timezone
+Asia/Novosibirsk, with the steps above: 28,387 entries, 63,866.01 h, 85 project rates,
+244 project memberships (8 new placeholder members). Totals matched Clockify. Then,
+by hand, rates for projects without a Clockify rate, set on the project and on its
+existing billable entries:
+
+| Project | Rate | Taken from |
+|---|---|---|
+| Uploader | $40 | the other White Lotus Poker projects |
+| WDR-TT, TLDR | $30 | the other DeepSine projects |
+| Spin Voyage | $40 | the other Azerion projects |
+| nla_framework | $35 | the other NLA projects |
+
+The organization's currency is USD; member rates are empty on purpose.
 
 ## Files
 
 | File | Contents | In git |
 |---|---|---|
 | `clockify-export.py`, `jibble-import.py` | export from Clockify, import into Jibble | yes |
-| `clockify2solidtime.py`, `solidtime-*.php` | conversion for solidtime and the scripts run after its import | yes |
+| `solidtime-import.py`, `solidtime-run.sh`, `solidtime-*.php` | conversion for solidtime and the import steps | yes |
 | `dot.env` | template for `.env` | yes |
 | `jibble-docs/` | Jibble's API collection and OData metadata, for reference | yes |
 | `.env` | your keys | no |
 | `export.json`, `.cache/` | Clockify data | no |
-| `*.csv` from `clockify2solidtime.py` | the solidtime CSVs; write them outside the repo with `--out-dir` | no |
+| `*.csv` from `solidtime-import.py` | the solidtime CSVs; write them outside the repo with `--out-dir` | no |
 | `plan.json` | the mapping | no |
 | `skipped.csv`, `errors.csv` | the entries left out: too old, or with data problems | no |
 | `overlaps.csv` | overlapping entries, moved or skipped, with old and new times | no |

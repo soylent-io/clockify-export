@@ -1,15 +1,15 @@
 <?php
-// Creates solidtime project memberships from project-members.csv (made by clockify2solidtime.py).
+// Creates solidtime project memberships from project-members.csv (made by solidtime-import.py).
 // People not yet in the organization are added as placeholder members, like the importer
 // does. Member and project-member rates stay empty. Idempotent.
-//   ORG_ID=<organization id> CSV=/tmp/project-members.csv php artisan tinker --execute="$(sed 1d solidtime-sync-project-members.php)"
+//   ORG=<organization name> ./solidtime-run.sh solidtime-sync-project-members.php <csv dir>
 // DRY_RUN=1 only reports.
 use App\Enums\Role;
 use App\Models\{Client, Member, Organization, Project, ProjectMember, User};
 use Illuminate\Support\Facades\DB;
 
-$org = Organization::where('id', getenv('ORG_ID') ?: throw new RuntimeException('ORG_ID missing'))->firstOrFail();
-$csv = getenv('CSV') ?: throw new RuntimeException('CSV missing');
+$org = Organization::where('name', getenv('ORG') ?: throw new RuntimeException('ORG missing'))->sole();
+$csv = (getenv('DIR') ?: throw new RuntimeException('DIR missing')).'/project-members.csv';
 $dryRun = getenv('DRY_RUN') === '1';
 $stats = ['rows' => 0, 'created' => 0, 'already member' => 0, 'project not found' => 0, 'placeholders created' => 0];
 

@@ -1,13 +1,13 @@
 <?php
-// Sets billable rates of imported time entries from rates.csv (made by clockify2solidtime.py).
-// Run after the Clockify import, inside the solidtime app container:
-//   ORG_ID=<organization id> RATES_CSV=/tmp/rates.csv php artisan tinker --execute="$(sed 1d solidtime-apply-rates.php)"
-// Matches entries by user email, start and end (UTC). DRY_RUN=1 only reports.
-use App\Models\TimeEntry;
+// Sets billable rates of imported time entries from rates.csv (made by solidtime-import.py).
+// Matches entries by user email, start and end (UTC). Run after solidtime-import-csv.php:
+//   ORG=<organization name> ./solidtime-run.sh solidtime-apply-rates.php <csv dir>
+// DRY_RUN=1 only reports.
+use App\Models\{Organization, TimeEntry};
 use Illuminate\Support\Facades\DB;
 
-$orgId = getenv('ORG_ID') ?: throw new RuntimeException('ORG_ID missing');
-$csv = getenv('RATES_CSV') ?: throw new RuntimeException('RATES_CSV missing');
+$orgId = Organization::where('name', getenv('ORG') ?: throw new RuntimeException('ORG missing'))->sole()->id;
+$csv = (getenv('DIR') ?: throw new RuntimeException('DIR missing')).'/rates.csv';
 $dryRun = getenv('DRY_RUN') === '1';
 
 // Imported entries of the organization, keyed by email|start|end.
