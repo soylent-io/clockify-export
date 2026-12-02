@@ -65,7 +65,7 @@ solidtime app container by `solidtime-run.sh`.
 
    ```bash
    python3 solidtime-import.py export.json --timezone Asia/Novosibirsk --out-dir ~/clockify-csv
-   scp -r ~/clockify-csv solidtime-run.sh solidtime-*.php solidtime@solidtime.soylent.io:clockify-import/
+   scp -r ~/clockify-csv solidtime-run.sh solidtime-*.php solidtime@{solidtime-hostname}:clockify-import/
    ```
 
 2. On the server, back up first (see the solidtime deploy README), then run each step
@@ -100,23 +100,6 @@ solidtime app container by `solidtime-run.sh`.
 
 Not imported: tags (the export has only their ids), clients without projects,
 project colours and the done status of tasks.
-
-### soylent.io import (2026-12-02)
-
-Imported into https://solidtime.soylent.io, organization `soylent.io`, timezone
-Asia/Novosibirsk, with the steps above: 28,387 entries, 63,866.01 h, 85 project rates,
-244 project memberships (8 new placeholder members); member rates not applied. Totals matched Clockify. Then,
-by hand, rates for projects without a Clockify rate, set on the project and on its
-existing billable entries:
-
-| Project | Rate | Taken from |
-|---|---|---|
-| Uploader | $40 | the other White Lotus Poker projects |
-| WDR-TT, TLDR | $30 | the other DeepSine projects |
-| Spin Voyage | $40 | the other Azerion projects |
-| nla_framework | $35 | the other NLA projects |
-
-The organization's currency is USD; member rates are empty on purpose.
 
 ## Jibble import
 
@@ -246,21 +229,35 @@ they share the same allowance. The script waits as long as Jibble asks
 (`Retry-After`), fetches a new token when the old one expires (after 1 hour), and
 retries network errors.
 
-## Files
+## Output files
 
-| File | Contents | In git |
-|---|---|---|
-| `clockify-export.py`, `jibble-import.py` | export from Clockify, import into Jibble | yes |
-| `solidtime-import.py`, `solidtime-run.sh`, `solidtime-*.php` | conversion for solidtime and the import steps | yes |
-| `dot.env` | template for `.env` | yes |
-| `jibble-docs/` | Jibble's API collection and OData metadata, for reference | yes |
-| `.env` | your keys | no |
-| `export.json`, `.cache/` | Clockify data | no |
-| `*.csv` from `solidtime-import.py` | the solidtime CSVs; write them outside the repo with `--out-dir` | no |
-| `plan.json` | the mapping | no |
-| `skipped.csv`, `errors.csv` | the entries left out: too old, or with data problems | no |
-| `overlaps.csv` | overlapping entries, moved or skipped, with old and new times | no |
-| `state.json` | what `apply` has created, and errors | no |
+None of them is in git: they contain your team's names, emails, rates and entry
+descriptions.
 
-The untracked files contain your team's names, emails, rates and entry
-descriptions. Keep them out of the repository.
+### Clockify export
+
+| File | Contents |
+|---|---|
+| `export.json` | the Clockify workspace: clients, projects, tasks, tags, users, time entries |
+| `.cache/` | API responses of an unfinished export, removed when it completes |
+
+### solidtime import
+
+Written to `--out-dir`; keep it outside the repository.
+
+| File | Contents |
+|---|---|
+| `projects.csv`, `time-entries.csv` | the CSVs for solidtime's Clockify importers |
+| `rates.csv` | hourly rate of each billable entry |
+| `project-rates.csv` | each project's latest rate |
+| `member-rates.csv` | each person's latest rate |
+| `project-members.csv` | project memberships |
+
+### Jibble import
+
+| File | Contents |
+|---|---|
+| `plan.json` | the mapping |
+| `skipped.csv`, `errors.csv` | the entries left out: too old, or with data problems |
+| `overlaps.csv` | overlapping entries, moved or skipped, with old and new times |
+| `state.json` | what `apply` has created, and errors |
