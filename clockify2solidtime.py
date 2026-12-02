@@ -6,19 +6,25 @@ Usage: clockify2solidtime.py export.json --timezone Europe/Berlin [--out-dir DIR
 Writes projects.csv ("Clockify Projects" importer) and time-entries.csv ("Clockify Time
 Entries" importer). Import projects first. --timezone must equal the timezone in the
 profile of the solidtime user who runs the import: solidtime reads the CSV times in it.
+
+The importers drop Clockify's per-entry hourly rates, so it also writes rates.csv (rate
+per billable entry, applied after the import by solidtime-apply-rates.php) and
+member-rates.csv (each user's latest rate, to set as member rate in solidtime).
 """
 import argparse
 import collections
 import csv
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 PROJECT_HEADER = ["Project", "Client", "Status", "Visibility", "Billability", "Tasks", "Estimated (h)"]
 ENTRY_HEADER = ["Project", "Client", "Description", "Task", "User", "Email", "Tags", "Billable",
                 "Type", "Start Date", "Start Time", "End Date", "End Time"]
+RATE_HEADER = ["Email", "Start (UTC)", "End (UTC)", "Billable Rate (cents)"]
+MEMBER_RATE_HEADER = ["Email", "User", "Latest Billable Rate", "Currency", "Last Entry"]
 
 
 def warn(msg):
@@ -29,6 +35,11 @@ def date_time(iso_utc, tz):
     """'2026-10-31T21:00:00Z' -> ('10/31/2026', '09:00:00 PM') in tz."""
     local = datetime.fromisoformat(iso_utc.replace("Z", "+00:00")).astimezone(tz)
     return local.strftime("%m/%d/%Y"), local.strftime("%I:%M:%S %p")
+
+
+def utc(iso):
+    """Normalizes to 'YYYY-MM-DD HH:MM:SS' in UTC, as solidtime stores it."""
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def check_list_item(kind, name):
@@ -65,6 +76,8 @@ def convert(data, tz):
         })
 
     entry_rows = []
+    rate_rows = []
+    latest_rate = {}  # email -> (start, user name, rate, currency)
     stats = collections.Counter()
     for e in data.get("timeEntries", []):
         interval = e["timeInterval"]
@@ -90,8 +103,18 @@ def convert(data, tz):
         kind = (e.get("type") or "REGULAR").upper()
         if kind not in ("REGULAR", "BREAK"):
             stats[f"{kind} entries imported as regular time"] += 1
-        if (e.get("hourlyRate") or {}).get("amount"):
-            stats["entries with hourly rates (rates not imported)"] += 1
+        rate = e.get("hourlyRate") or {}
+        email = user["email"].lower()
+        if e.get("billable") and kind != "BREAK" and rate.get("amount"):
+            rate_rows.append({
+                "Email": email,
+                "Start (UTC)": utc(interval["start"]),
+                "End (UTC)": utc(interval["end"]),
+                "Billable Rate (cents)": rate["amount"],
+            })
+            prev = latest_rate.get(email)
+            if prev is None or interval["start"] > prev[0]:
+                latest_rate[email] = (interval["start"], user.get("name") or email, rate["amount"], rate.get("currency", ""))
         start_date, start_time = date_time(interval["start"], tz)
         end_date, end_time = date_time(interval["end"], tz)
         entry_rows.append({
@@ -100,7 +123,7 @@ def convert(data, tz):
             "Description": e.get("description") or "",
             "Task": task["name"] if task else "",
             "User": user.get("name") or user["email"],
-            "Email": user["email"].lower(),
+            "Email": email,
             "Tags": ", ".join(tag_names),
             "Billable": "Yes" if e.get("billable") else "No",
             "Type": "Break" if kind == "BREAK" else "Regular",
@@ -109,7 +132,11 @@ def convert(data, tz):
             "End Date": end_date,
             "End Time": end_time,
         })
-    return project_rows, entry_rows, stats
+    member_rate_rows = [
+        {"Email": email, "User": name, "Latest Billable Rate": f"{amount / 100:.2f}", "Currency": currency, "Last Entry": start[:10]}
+        for email, (start, name, amount, currency) in sorted(latest_rate.items())
+    ]
+    return project_rows, entry_rows, rate_rows, member_rate_rows, stats
 
 
 def write_csv(path, header, rows):
@@ -127,12 +154,15 @@ def main():
     args = parser.parse_args()
 
     data = json.loads(args.export.read_text(encoding="utf-8"))
-    project_rows, entry_rows, stats = convert(data, ZoneInfo(args.timezone))
+    project_rows, entry_rows, rate_rows, member_rate_rows, stats = convert(data, ZoneInfo(args.timezone))
     args.out_dir.mkdir(parents=True, exist_ok=True)
     write_csv(args.out_dir / "projects.csv", PROJECT_HEADER, project_rows)
     write_csv(args.out_dir / "time-entries.csv", ENTRY_HEADER, entry_rows)
+    write_csv(args.out_dir / "rates.csv", RATE_HEADER, rate_rows)
+    write_csv(args.out_dir / "member-rates.csv", MEMBER_RATE_HEADER, member_rate_rows)
 
-    print(f"projects.csv: {len(project_rows)} projects; time-entries.csv: {len(entry_rows)} entries")
+    print(f"projects.csv: {len(project_rows)} projects; time-entries.csv: {len(entry_rows)} entries; "
+          f"rates.csv: {len(rate_rows)} rates; member-rates.csv: {len(member_rate_rows)} members")
     for msg, n in sorted(stats.items()):
         warn(f"{n} {msg}")
     print("Import order in solidtime: Clockify Projects, then Clockify Time Entries. "
