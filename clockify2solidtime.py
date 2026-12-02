@@ -10,6 +10,8 @@ profile of the solidtime user who runs the import: solidtime reads the CSV times
 The importers drop Clockify's per-entry hourly rates, so it also writes rates.csv (rate
 per billable entry, applied after the import by solidtime-apply-rates.php) and
 member-rates.csv (each user's latest rate, to set as member rate in solidtime).
+project-members.csv lists Clockify's project memberships, for
+solidtime-sync-project-members.php.
 """
 import argparse
 import collections
@@ -24,6 +26,7 @@ PROJECT_HEADER = ["Project", "Client", "Status", "Visibility", "Billability", "T
 ENTRY_HEADER = ["Project", "Client", "Description", "Task", "User", "Email", "Tags", "Billable",
                 "Type", "Start Date", "Start Time", "End Date", "End Time"]
 RATE_HEADER = ["Email", "Start (UTC)", "End (UTC)", "Billable Rate (cents)"]
+PROJECT_MEMBER_HEADER = ["Email", "User", "Project", "Client"]
 MEMBER_RATE_HEADER = ["Email", "User", "Latest Billable Rate", "Currency", "Last Entry"]
 
 
@@ -136,7 +139,16 @@ def convert(data, tz):
         {"Email": email, "User": name, "Latest Billable Rate": f"{amount / 100:.2f}", "Currency": currency, "Last Entry": start[:10]}
         for email, (start, name, amount, currency) in sorted(latest_rate.items())
     ]
-    return project_rows, entry_rows, rate_rows, member_rate_rows, stats
+    project_member_rows = []
+    for p, client in projects.values():
+        for m in p.get("memberships") or []:
+            user = users.get(m["userId"])
+            if user is None or m.get("membershipStatus", "ACTIVE") != "ACTIVE":
+                stats["project memberships of unknown or inactive users skipped"] += 1
+                continue
+            project_member_rows.append({"Email": user["email"].lower(), "User": user.get("name") or user["email"],
+                                        "Project": p["name"], "Client": client})
+    return project_rows, entry_rows, rate_rows, member_rate_rows, project_member_rows, stats
 
 
 def write_csv(path, header, rows):
@@ -154,15 +166,17 @@ def main():
     args = parser.parse_args()
 
     data = json.loads(args.export.read_text(encoding="utf-8"))
-    project_rows, entry_rows, rate_rows, member_rate_rows, stats = convert(data, ZoneInfo(args.timezone))
+    project_rows, entry_rows, rate_rows, member_rate_rows, project_member_rows, stats = convert(data, ZoneInfo(args.timezone))
     args.out_dir.mkdir(parents=True, exist_ok=True)
     write_csv(args.out_dir / "projects.csv", PROJECT_HEADER, project_rows)
     write_csv(args.out_dir / "time-entries.csv", ENTRY_HEADER, entry_rows)
     write_csv(args.out_dir / "rates.csv", RATE_HEADER, rate_rows)
     write_csv(args.out_dir / "member-rates.csv", MEMBER_RATE_HEADER, member_rate_rows)
+    write_csv(args.out_dir / "project-members.csv", PROJECT_MEMBER_HEADER, project_member_rows)
 
     print(f"projects.csv: {len(project_rows)} projects; time-entries.csv: {len(entry_rows)} entries; "
-          f"rates.csv: {len(rate_rows)} rates; member-rates.csv: {len(member_rate_rows)} members")
+          f"rates.csv: {len(rate_rows)} rates; member-rates.csv: {len(member_rate_rows)} members; "
+          f"project-members.csv: {len(project_member_rows)} memberships")
     for msg, n in sorted(stats.items()):
         warn(f"{n} {msg}")
     print("Import order in solidtime: Clockify Projects, then Clockify Time Entries. "
