@@ -56,7 +56,7 @@ solidtime app container by `solidtime-run.sh`.
 | `rates.csv` | hourly rate of each billable entry | `solidtime-apply-rates.php` |
 | `project-rates.csv` | each project's latest rate, the default for new entries | `solidtime-apply-project-rates.php` |
 | `project-members.csv` | project memberships | `solidtime-sync-project-members.php` |
-| `member-rates.csv` | each person's latest rate | none: for reference, member rates stay empty |
+| `member-rates.csv` | each person's latest rate, the default for entries without a project rate | `solidtime-apply-member-rates.php` (optional) |
 
 ### Steps
 
@@ -80,6 +80,7 @@ solidtime app container by `solidtime-run.sh`.
    ./solidtime-run.sh solidtime-apply-rates.php clockify-csv
    ./solidtime-run.sh solidtime-apply-project-rates.php clockify-csv
    ./solidtime-run.sh solidtime-sync-project-members.php clockify-csv
+   ./solidtime-run.sh solidtime-apply-member-rates.php clockify-csv   # optional
    ```
 
 - `ORG` is the organization's name; it must exist and be unique.
@@ -89,6 +90,9 @@ solidtime app container by `solidtime-run.sh`.
 - The import step refuses to run when the organization already has imported entries,
   because a second import duplicates them (`FORCE=1` overrides). The other steps match
   by email, start and end (entries) or by name and client (projects) and can be rerun.
+- The rate steps set only the project's or member's rate, the default for new
+  entries; imported entries keep the rate from `rates.csv`. In solidtime a project
+  rate wins over a member rate.
 - A failing step prints the exception but `solidtime-run.sh` still exits 0: read the output.
 - Instead of the import step, the CSVs can be imported in solidtime under Organization
   settings → Import (**Clockify Projects**, then **Clockify Time Entries**). The times are
@@ -101,7 +105,7 @@ project colours and the done status of tasks.
 
 Imported into https://solidtime.soylent.io, organization `soylent.io`, timezone
 Asia/Novosibirsk, with the steps above: 28,387 entries, 63,866.01 h, 85 project rates,
-244 project memberships (8 new placeholder members). Totals matched Clockify. Then,
+244 project memberships (8 new placeholder members); member rates not applied. Totals matched Clockify. Then,
 by hand, rates for projects without a Clockify rate, set on the project and on its
 existing billable entries:
 

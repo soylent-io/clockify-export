@@ -12,7 +12,7 @@ The importers drop rates and memberships, so it also writes:
   rates.csv            rate of each billable entry (solidtime-apply-rates.php)
   project-rates.csv    each project's latest rate (solidtime-apply-project-rates.php)
   project-members.csv  project memberships (solidtime-sync-project-members.php)
-  member-rates.csv     each user's latest rate, for reference only
+  member-rates.csv     each user's latest rate (solidtime-apply-member-rates.php, optional)
 """
 import argparse
 import collections
